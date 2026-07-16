@@ -1,0 +1,35 @@
+{
+  "name": "spendtree",
+  "version": "0.1.0",
+  "description": "A non-custodial budget tree and flight recorder for agent payments.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "spendtree": "./dist/cli.js",
+    "spendtree-mcp": "./dist/mcp.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/cli.ts",
+    "mcp": "tsx src/mcp.ts",
+    "test": "tsx --test test/**/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "@x402/core": "2.18.0",
+    "@x402/evm": "2.18.0",
+    "viem": "2.55.2",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "tsx": "4.23.1",
+    "typescript": "5.9.3"
+  }
+}

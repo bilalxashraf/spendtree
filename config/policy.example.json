@@ -1,0 +1,14 @@
+{
+  "name": "research-root",
+  "subject": "research-agent",
+  "budgetAtomic": "1000000",
+  "maxPerPaymentAtomic": "50000",
+  "expiresAt": "2030-01-01T00:00:00.000Z",
+  "allowedOrigins": [
+    {
+      "origin": "https://example-paid-api.com",
+      "payTo": ["0x0000000000000000000000000000000000000000"],
+      "maxPerPaymentAtomic": "10000"
+    }
+  ]
+}

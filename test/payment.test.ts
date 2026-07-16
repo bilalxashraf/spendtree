@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  decodePaymentSignatureHeader,
+  encodePaymentRequiredHeader,
+  encodePaymentResponseHeader,
+} from "@x402/core/http";
+import { privateKeyToAccount } from "viem/accounts";
+import { BASE_MAINNET } from "../src/constants.js";
+import { createConstrainedSigner, PaymentEngine } from "../src/payment.js";
+import { SpendStore } from "../src/store.js";
+import { PAY_TO, TEST_PRIVATE_KEY, paymentRequired, rootPolicy } from "./helpers.js";
+import { quote } from "./helpers.js";
+
+test("real EIP-3009 signing path settles once and replays the stored response", async () => {
+  const store = new SpendStore(":memory:");
+  try {
+    const root = store.createRoot(rootPolicy());
+    const url = "https://api.example.com/paid/data";
+    const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
+    let calls = 0;
+    let paidCalls = 0;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      calls += 1;
+      const headers = new Headers(init?.headers);
+      const signature = headers.get("PAYMENT-SIGNATURE");
+      if (!signature) {
+        return new Response("", {
+          status: 402,
+          headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(paymentRequired(url)) },
+        });
+      }
+      paidCalls += 1;
+      const payload = decodePaymentSignatureHeader(signature);
+      assert.equal(payload.x402Version, 2);
+      assert.equal(payload.accepted.amount, "40");
+      assert.equal(payload.accepted.payTo, PAY_TO);
+      return new Response('{"premium":true}', {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-RESPONSE": encodePaymentResponseHeader({
+            success: true,
+            payer: account.address,
+            transaction: `0x${"12".repeat(32)}`,
+            network: BASE_MAINNET,
+            amount: "40",
+          }),
+        },
+      });
+    };
+
+    const engine = new PaymentEngine({
+      store,
+      privateKey: TEST_PRIVATE_KEY,
+      fetchImpl,
+      receiptVerifier: async () => {},
+    });
+    const input = {
+      url,
+      idempotencyKey: "real-signature-once",
+      purpose: "Acquire premium test data",
+    };
+    const result = await engine.paidFetch(root.capability, input);
+    assert.equal(result.paid, true);
+    assert.equal(result.replayed, false);
+    assert.equal(paidCalls, 1);
+    assert.deepEqual(JSON.parse(Buffer.from(result.response.bodyBase64, "base64").toString()), {
+      premium: true,
+    });
+    assert.equal(store.summary(root.capability).mandate.spentAtomic, "40");
+
+    const replay = await engine.paidFetch(root.capability, input);
+    assert.equal(replay.replayed, true);
+    assert.equal(paidCalls, 1, "replay must not submit another payment signature");
+    assert.equal(calls, 2, "replay is served without contacting the merchant again");
+  } finally {
+    store.close();
+  }
+});
+
+test("missing settlement proof leaves committed budget indeterminate and never re-signs", async () => {
+  const store = new SpendStore(":memory:");
+  try {
+    const root = store.createRoot(rootPolicy());
+    const url = "https://api.example.com/paid/data";
+    let paidCalls = 0;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const signature = new Headers(init?.headers).get("PAYMENT-SIGNATURE");
+      if (!signature) {
+        return new Response("", {
+          status: 402,
+          headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(paymentRequired(url)) },
+        });
+      }
+      paidCalls += 1;
+      return new Response("merchant dropped receipt", { status: 500 });
+    };
+    const engine = new PaymentEngine({
+      store,
+      privateKey: TEST_PRIVATE_KEY,
+      fetchImpl,
+      receiptVerifier: async () => {},
+    });
+    const input = { url, idempotencyKey: "unknown", purpose: "Acquire data" };
+    await assert.rejects(engine.paidFetch(root.capability, input), /no replacement will be signed/i);
+    assert.equal(store.summary(root.capability).mandate.spentAtomic, "40");
+    assert.equal(store.summary(root.capability).recentPayments[0]?.status, "indeterminate");
+    await assert.rejects(engine.paidFetch(root.capability, input), /already exists with status indeterminate/i);
+    assert.equal(paidCalls, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("the signer rejects mutated typed data and is one-use", async () => {
+  const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
+  const signer = createConstrainedSigner(account, quote("40", PAY_TO), "reservation-1");
+  const validInput = {
+    domain: {
+      name: "USD Coin",
+      version: "2",
+      chainId: 8453,
+      verifyingContract: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    },
+    types: {
+      TransferWithAuthorization: [
+        { name: "from", type: "address" },
+        { name: "to", type: "address" },
+        { name: "value", type: "uint256" },
+        { name: "validAfter", type: "uint256" },
+        { name: "validBefore", type: "uint256" },
+        { name: "nonce", type: "bytes32" },
+      ],
+    },
+    primaryType: "TransferWithAuthorization",
+    message: {
+      from: account.address,
+      to: PAY_TO,
+      value: 40n,
+      validAfter: 0n,
+      validBefore: BigInt(Math.floor(Date.now() / 1000) + 30),
+      nonce: `0x${"aa".repeat(32)}`,
+    },
+  };
+  const signature = await signer.signTypedData(validInput);
+  assert.match(signature, /^0x[0-9a-f]{130}$/i);
+  await assert.rejects(signer.signTypedData(validInput), /one-use only/);
+
+  const mutated = createConstrainedSigner(account, quote("40", PAY_TO), "reservation-2");
+  await assert.rejects(
+    mutated.signTypedData({
+      ...validInput,
+      domain: { ...validInput.domain, chainId: 1 },
+    }),
+    /Unexpected EIP-712 domain/,
+  );
+});
+
+test("a paid response remains deliverable when onchain verification is temporarily unavailable", async () => {
+  const store = new SpendStore(":memory:");
+  try {
+    const root = store.createRoot(rootPolicy());
+    const url = "https://api.example.com/paid/data";
+    const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      if (!new Headers(init?.headers).has("PAYMENT-SIGNATURE")) {
+        return new Response("", {
+          status: 402,
+          headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(paymentRequired(url)) },
+        });
+      }
+      return new Response("delivered", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/plain",
+          "PAYMENT-RESPONSE": encodePaymentResponseHeader({
+            success: true,
+            payer: account.address,
+            transaction: `0x${"34".repeat(32)}`,
+            network: BASE_MAINNET,
+            amount: "40",
+          }),
+        },
+      });
+    };
+    const engine = new PaymentEngine({
+      store,
+      privateKey: TEST_PRIVATE_KEY,
+      fetchImpl,
+      receiptVerifier: async () => {
+        throw new Error("RPC unavailable");
+      },
+    });
+    const result = await engine.paidFetch(root.capability, {
+      url,
+      idempotencyKey: "rpc-down",
+      purpose: "Acquire data",
+    });
+    assert.equal(result.onchainVerified, false);
+    assert.equal(Buffer.from(result.response.bodyBase64, "base64").toString(), "delivered");
+    assert.equal(store.summary(root.capability).recentPayments[0]?.status, "reported_settled");
+  } finally {
+    store.close();
+  }
+});
