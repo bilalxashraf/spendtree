@@ -1,0 +1,16 @@
+{
+  "name": "exa-research",
+  "subject": "research-agent",
+  "budgetAtomic": "100000",
+  "maxPerPaymentAtomic": "10000",
+  "expiresAt": "1970-01-01T00:00:00.000Z",
+  "allowedOrigins": [
+    {
+      "origin": "https://api.exa.ai",
+      "payTo": ["0x6d6E695b09861467c7d462f5AAF31cF3540B9192"],
+      "methods": ["POST"],
+      "pathPrefixes": ["/search"],
+      "maxPerPaymentAtomic": "10000"
+    }
+  ]
+}

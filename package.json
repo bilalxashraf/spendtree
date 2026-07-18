@@ -5,6 +5,28 @@
   "license": "MIT",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bilalxashraf/spendtree.git"
+  },
+  "homepage": "https://github.com/bilalxashraf/spendtree#readme",
+  "bugs": {
+    "url": "https://github.com/bilalxashraf/spendtree/issues"
+  },
+  "keywords": [
+    "x402",
+    "agents",
+    "payments",
+    "mcp",
+    "usdc",
+    "base"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
   "bin": {
     "spendtree": "./dist/cli.js",
     "spendtree-mcp": "./dist/mcp.js"
@@ -13,6 +35,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/cli.ts",
     "mcp": "tsx src/mcp.ts",
+    "prepare": "npm run build",
     "test": "tsx --test test/**/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run typecheck && npm test"

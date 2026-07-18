@@ -2,7 +2,50 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { requestHash, validatePaidFetchInput } from "../src/canonical.js";
 import { SpendStore } from "../src/store.js";
-import { PAY_TO, future, quote, rootPolicy } from "./helpers.js";
+import { OTHER_PAY_TO, PAY_TO, future, quote, rootPolicy } from "./helpers.js";
+
+test("a database can only be used with its bound payment wallet", () => {
+  const store = new SpendStore(":memory:");
+  try {
+    assert.equal(store.bindWallet(PAY_TO), PAY_TO.toLowerCase());
+    assert.equal(store.bindWallet(PAY_TO.toLowerCase()), PAY_TO.toLowerCase());
+    assert.throws(() => store.bindWallet(OTHER_PAY_TO), /database is bound to wallet/i);
+  } finally {
+    store.close();
+  }
+});
+
+test("an upgraded database binds to the signer found in historical authorizations", () => {
+  const store = new SpendStore(":memory:");
+  try {
+    const root = store.createRoot(rootPolicy());
+    const request = validatePaidFetchInput({
+      url: "https://api.example.com/paid/data",
+      idempotencyKey: "historical-wallet",
+      purpose: "Simulate a payment created before wallet metadata existed",
+    });
+    const reserved = store.reservePayment({
+      capability: root.capability,
+      request,
+      requestHash: requestHash(request),
+      quote: quote("10", PAY_TO),
+    });
+    assert.equal(reserved.kind, "reserved");
+    if (reserved.kind !== "reserved") return;
+    store.markCommitted(reserved.payment.id, {
+      nonce: `0x${"ab".repeat(32)}`,
+      paymentPayloadJson: JSON.stringify({
+        payload: { authorization: { from: PAY_TO } },
+      }),
+      signatureHash: "historical-signature",
+    });
+
+    assert.throws(() => store.bindWallet(OTHER_PAY_TO), /contains payments from wallet/i);
+    assert.equal(store.bindWallet(PAY_TO), PAY_TO.toLowerCase());
+  } finally {
+    store.close();
+  }
+});
 
 test("reservations and committed spend update every ancestor atomically", () => {
   const store = new SpendStore(":memory:");

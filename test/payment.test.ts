@@ -5,9 +5,14 @@ import {
   encodePaymentRequiredHeader,
   encodePaymentResponseHeader,
 } from "@x402/core/http";
+import { keccak256, toBytes, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { BASE_MAINNET } from "../src/constants.js";
-import { createConstrainedSigner, PaymentEngine } from "../src/payment.js";
+import { BASE_MAINNET, BASE_USDC } from "../src/constants.js";
+import {
+  assertBaseUsdcPaymentReceipt,
+  createConstrainedSigner,
+  PaymentEngine,
+} from "../src/payment.js";
 import { SpendStore } from "../src/store.js";
 import { PAY_TO, TEST_PRIVATE_KEY, paymentRequired, rootPolicy } from "./helpers.js";
 import { quote } from "./helpers.js";
@@ -20,6 +25,8 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
     const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
     let calls = 0;
     let paidCalls = 0;
+    let signedNonce: string | undefined;
+    let verifiedNonce: string | undefined;
     const fetchImpl: typeof fetch = async (_input, init) => {
       calls += 1;
       const headers = new Headers(init?.headers);
@@ -35,6 +42,7 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
       assert.equal(payload.x402Version, 2);
       assert.equal(payload.accepted.amount, "40");
       assert.equal(payload.accepted.payTo, PAY_TO);
+      signedNonce = String(payload.payload.authorization?.nonce);
       return new Response('{"premium":true}', {
         status: 200,
         headers: {
@@ -54,7 +62,9 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
       store,
       privateKey: TEST_PRIVATE_KEY,
       fetchImpl,
-      receiptVerifier: async () => {},
+      receiptVerifier: async (_settlement, _quote, _payer, nonce) => {
+        verifiedNonce = nonce;
+      },
     });
     const input = {
       url,
@@ -65,6 +75,8 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
     assert.equal(result.paid, true);
     assert.equal(result.replayed, false);
     assert.equal(paidCalls, 1);
+    assert.match(signedNonce ?? "", /^0x[0-9a-f]{64}$/i);
+    assert.equal(verifiedNonce, signedNonce, "receipt verification must use the signed authorization nonce");
     assert.deepEqual(JSON.parse(Buffer.from(result.response.bodyBase64, "base64").toString()), {
       premium: true,
     });
@@ -157,6 +169,49 @@ test("the signer rejects mutated typed data and is one-use", async () => {
   );
 });
 
+test("receipt proof binds the exact Transfer to the signed EIP-3009 authorization nonce", () => {
+  const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
+  const nonce = `0x${"ab".repeat(32)}`;
+  const transfer = {
+    address: BASE_USDC,
+    topics: [
+      keccak256(toBytes("Transfer(address,address,uint256)")),
+      addressTopic(account.address),
+      addressTopic(PAY_TO),
+    ],
+    data: toHex(40n, { size: 32 }),
+  };
+  const authorizationUsed = {
+    address: BASE_USDC,
+    topics: [
+      keccak256(toBytes("AuthorizationUsed(address,bytes32)")),
+      addressTopic(account.address),
+      nonce,
+    ],
+    data: "0x",
+  };
+
+  assert.doesNotThrow(() =>
+    assertBaseUsdcPaymentReceipt([transfer, authorizationUsed], quote(), account.address, nonce),
+  );
+  assert.throws(
+    () => assertBaseUsdcPaymentReceipt([transfer], quote(), account.address, nonce),
+    /AuthorizationUsed/,
+    "a prior same-value Transfer is not proof of this authorization",
+  );
+  assert.throws(
+    () =>
+      assertBaseUsdcPaymentReceipt(
+        [transfer, { ...authorizationUsed, topics: [...authorizationUsed.topics.slice(0, 2), `0x${"cd".repeat(32)}`] }],
+        quote(),
+        account.address,
+        nonce,
+      ),
+    /AuthorizationUsed/,
+    "an AuthorizationUsed event for a different nonce must be rejected",
+  );
+});
+
 test("a paid response remains deliverable when onchain verification is temporarily unavailable", async () => {
   const store = new SpendStore(":memory:");
   try {
@@ -204,3 +259,7 @@ test("a paid response remains deliverable when onchain verification is temporari
     store.close();
   }
 });
+
+function addressTopic(address: string): string {
+  return `0x${address.slice(2).padStart(64, "0")}`;
+}

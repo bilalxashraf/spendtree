@@ -48,6 +48,7 @@ export function paymentRequired(url: string, amount = "40", payTo = PAY_TO): Pay
     x402Version: 2,
     resource: { url, description: "Test paid resource", mimeType: "application/json" },
     accepts: [requirements(amount, payTo)],
+    error: "Payment required",
   };
 }
 

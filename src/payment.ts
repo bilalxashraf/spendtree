@@ -55,6 +55,7 @@ export type ReceiptVerifier = (
   settlement: SettleResponse,
   quote: ValidatedQuote,
   expectedPayer: string,
+  expectedNonce: string,
 ) => Promise<void>;
 
 export class PaymentEngine {
@@ -71,6 +72,7 @@ export class PaymentEngine {
     }
     this.store = options.store;
     this.account = privateKeyToAccount(options.privateKey as `0x${string}`);
+    this.store.bindWallet(this.account.address);
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
@@ -187,7 +189,7 @@ export class PaymentEngine {
     let onchainVerified = true;
     let verificationError: string | null = null;
     try {
-      await this.receiptVerifier(settlement, quote, this.account.address);
+      await this.receiptVerifier(settlement, quote, this.account.address, signed.nonce);
     } catch (error) {
       onchainVerified = false;
       verificationError = `Onchain verification pending or failed: ${errorMessage(error)}`;
@@ -246,9 +248,10 @@ export class PaymentEngine {
       ...(decoded.error ? { error: decoded.error } : {}),
       ...(decoded.extensions ? { extensions: decoded.extensions } : {}),
     };
-    if (paymentRequired.error) {
-      throw new SpendTreeError("PAYMENT_REQUIRED_INVALID", `Merchant returned payment error: ${paymentRequired.error}`);
-    }
+    // `error` is informational in a PaymentRequired response. Official x402
+    // resource servers commonly set it to "Payment required" for the initial
+    // unsigned request, so its presence must not make an otherwise valid quote
+    // unusable. Settlement failures are handled from the paid response instead.
     let resourceUrl: URL;
     try {
       resourceUrl = new URL(paymentRequired.resource.url);
@@ -548,39 +551,78 @@ function errorMessage(error: unknown): string {
 }
 
 const TRANSFER_TOPIC = keccak256(toBytes("Transfer(address,address,uint256)"));
+const AUTHORIZATION_USED_TOPIC = keccak256(toBytes("AuthorizationUsed(address,bytes32)"));
+
+interface ReceiptLog {
+  address: string;
+  topics: readonly (string | null)[];
+  data: string;
+}
+
+export function assertBaseUsdcPaymentReceipt(
+  logs: readonly ReceiptLog[],
+  quote: ValidatedQuote,
+  expectedPayer: string,
+  expectedNonce: string,
+): void {
+  const normalizedPayer = normalizeAddress(expectedPayer);
+  const normalizedNonce = expectedNonce.toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(normalizedNonce)) {
+    throw new Error("Expected EIP-3009 nonce is invalid");
+  }
+
+  let transferFound = false;
+  let authorizationUsedFound = false;
+  for (const log of logs) {
+    try {
+      if (normalizeAddress(log.address) !== BASE_USDC) continue;
+      const topic0 = log.topics[0]?.toLowerCase();
+      if (topic0 === TRANSFER_TOPIC.toLowerCase()) {
+        const fromTopic = log.topics[1];
+        const toTopic = log.topics[2];
+        if (!fromTopic || !toTopic || !log.data) continue;
+        const from = getAddress(`0x${fromTopic.slice(-40)}`);
+        const to = getAddress(`0x${toTopic.slice(-40)}`);
+        if (
+          from === normalizedPayer &&
+          to === quote.normalizedPayTo &&
+          BigInt(log.data) === BigInt(quote.amountAtomic)
+        ) {
+          transferFound = true;
+        }
+      } else if (topic0 === AUTHORIZATION_USED_TOPIC.toLowerCase()) {
+        const authorizerTopic = log.topics[1];
+        const nonceTopic = log.topics[2];
+        if (!authorizerTopic || !nonceTopic) continue;
+        const authorizer = getAddress(`0x${authorizerTopic.slice(-40)}`);
+        if (authorizer === normalizedPayer && nonceTopic.toLowerCase() === normalizedNonce) {
+          authorizationUsedFound = true;
+        }
+      }
+    } catch {
+      // Malformed or unrelated logs cannot prove this payment.
+    }
+  }
+  if (!transferFound) {
+    throw new Error("Transaction does not contain the reserved USDC Transfer event");
+  }
+  if (!authorizationUsedFound) {
+    throw new Error("Transaction does not contain the reserved USDC AuthorizationUsed event");
+  }
+}
 
 function createBaseReceiptVerifier(rpcUrl?: string): ReceiptVerifier {
   const publicClient = createPublicClient({
     chain: base,
     transport: http(rpcUrl),
   });
-  return async (settlement, quote, expectedPayer) => {
+  return async (settlement, quote, expectedPayer, expectedNonce) => {
     const receipt = await publicClient.waitForTransactionReceipt({
       hash: settlement.transaction as Hex,
       confirmations: 1,
       timeout: 15_000,
     });
     if (receipt.status !== "success") throw new Error("Base transaction reverted");
-    const transferFound = receipt.logs.some((log) => {
-      try {
-        if (normalizeAddress(log.address) !== BASE_USDC) return false;
-        if (log.topics[0]?.toLowerCase() !== TRANSFER_TOPIC.toLowerCase()) return false;
-        const fromTopic = log.topics[1];
-        const toTopic = log.topics[2];
-        if (!fromTopic || !toTopic || !log.data) return false;
-        const from = getAddress(`0x${fromTopic.slice(-40)}`);
-        const to = getAddress(`0x${toTopic.slice(-40)}`);
-        return (
-          from === normalizeAddress(expectedPayer) &&
-          to === quote.normalizedPayTo &&
-          BigInt(log.data) === BigInt(quote.amountAtomic)
-        );
-      } catch {
-        return false;
-      }
-    });
-    if (!transferFound) {
-      throw new Error("Transaction does not contain the reserved USDC Transfer event");
-    }
+    assertBaseUsdcPaymentReceipt(receipt.logs, quote, expectedPayer, expectedNonce);
   };
 }

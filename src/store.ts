@@ -61,6 +61,75 @@ export class SpendStore {
     this.db.close();
   }
 
+  bindWallet(walletAddress: string): string {
+    const normalized = normalizeWalletAddress(walletAddress);
+    return this.withImmediate(() => {
+      const row = this.db
+        .prepare("SELECT value FROM metadata WHERE key = 'wallet_address'")
+        .get() as SqlRow | undefined;
+      if (!row) {
+        const historicalWallets = new Set<string>();
+        const historicalRows = this.db
+          .prepare(`
+            SELECT payer, payment_payload_json FROM payments
+             WHERE payer IS NOT NULL OR payment_payload_json IS NOT NULL
+          `)
+          .all() as SqlRow[];
+        for (const historical of historicalRows) {
+          const payer = asNullableString(historical.payer);
+          if (payer) historicalWallets.add(normalizeWalletAddress(payer));
+          const payloadJson = asNullableString(historical.payment_payload_json);
+          if (payloadJson) {
+            let from: unknown;
+            try {
+              const payload = JSON.parse(payloadJson) as {
+                payload?: { authorization?: { from?: unknown } };
+              };
+              from = payload.payload?.authorization?.from;
+            } catch {
+              throw new SpendTreeError(
+                "BAD_INPUT",
+                "Cannot infer the historical wallet from a malformed signed payment payload",
+              );
+            }
+            if (typeof from !== "string") {
+              throw new SpendTreeError(
+                "BAD_INPUT",
+                "Cannot infer the historical wallet from a signed payment payload",
+              );
+            }
+            historicalWallets.add(normalizeWalletAddress(from));
+          }
+        }
+        if (historicalWallets.size > 1) {
+          throw new SpendTreeError(
+            "BAD_INPUT",
+            "Historical payments contain more than one signing wallet; use a new SpendTree home",
+          );
+        }
+        const historicalWallet = historicalWallets.values().next().value as string | undefined;
+        if (historicalWallet && historicalWallet !== normalized) {
+          throw new SpendTreeError(
+            "BAD_INPUT",
+            `This SpendTree database contains payments from wallet ${historicalWallet}, not ${normalized}`,
+          );
+        }
+        this.db
+          .prepare("INSERT INTO metadata (key, value) VALUES ('wallet_address', ?)")
+          .run(normalized);
+        return normalized;
+      }
+      const bound = asString(row.value).toLowerCase();
+      if (bound !== normalized) {
+        throw new SpendTreeError(
+          "BAD_INPUT",
+          `This SpendTree database is bound to wallet ${bound}, not ${normalized}`,
+        );
+      }
+      return bound;
+    });
+  }
+
   createRoot(input: RootPolicyInput): CreatedMandate {
     const capability = createCapability();
     const now = new Date().toISOString();
@@ -566,6 +635,11 @@ export class SpendStore {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS mandates (
         id TEXT PRIMARY KEY,
         parent_id TEXT REFERENCES mandates(id),
@@ -625,6 +699,13 @@ export class SpendStore {
 
 function createCapability(): string {
   return `${CAPABILITY_PREFIX}${randomBytes(32).toString("base64url")}`;
+}
+
+function normalizeWalletAddress(walletAddress: string): string {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) {
+    throw new SpendTreeError("BAD_INPUT", "Wallet address is invalid");
+  }
+  return walletAddress.toLowerCase();
 }
 
 function rowToMandate(row: SqlRow): MandateRecord {

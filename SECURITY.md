@@ -46,10 +46,11 @@ error.
 - Refund enforcement, dispute resolution, merchant delivery, or output quality
 - Recovery of a lost raw capability
 
-SpendTree verifies reported mainnet settlements by locating an exact canonical
-USDC `Transfer` event in the Base receipt. RPC outages are surfaced as
-`reported_settled`, not silently treated as confirmed. Automatic reconciliation
-of those records is still planned.
+SpendTree verifies reported mainnet settlements by locating both the exact
+canonical USDC `Transfer` and the matching EIP-3009 `AuthorizationUsed` nonce in
+the Base receipt. RPC outages are surfaced as `reported_settled`, not silently
+treated as confirmed. Automatic reconciliation of those records is still
+planned.
 
 Unix socket permissions prevent accidental cross-user access. They do not
 isolate hostile code running as the same user. Use an OS/container boundary if

@@ -7,4 +7,6 @@ coverage/
 *.sqlite-shm
 *.sqlite-wal
 .env
+.env.*
+!.env.*.example
 .spendtree/
