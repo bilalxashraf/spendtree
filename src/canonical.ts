@@ -5,6 +5,10 @@ import { SpendTreeError } from "./errors.js";
 import type { HttpMethod, PaidFetchInput, ValidatedRequest } from "./types.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const JSON_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
+const FORBIDDEN_JSON_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+export const MAX_REQUIRED_JSON_PATHS = 16;
+export const MAX_JSON_PATH_DEPTH = 8;
 
 export function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -83,10 +87,12 @@ export function validatePaidFetchInput(input: PaidFetchInput): ValidatedRequest 
   if (purpose.length < 1 || purpose.length > 500) {
     throw new SpendTreeError("BAD_INPUT", "purpose must be between 1 and 500 characters");
   }
+  const requiredJsonPaths = normalizeRequiredJsonPaths(input.requiredJsonPaths);
 
   const result: ValidatedRequest = {
     url,
     method,
+    requiredJsonPaths,
     idempotencyKey: input.idempotencyKey,
     purpose,
   };
@@ -96,14 +102,55 @@ export function validatePaidFetchInput(input: PaidFetchInput): ValidatedRequest 
 }
 
 export function requestHash(request: ValidatedRequest): string {
+  const identity: Record<string, unknown> = {
+    url: request.url.href,
+    method: request.method,
+    bodyHash: sha256(request.body ?? ""),
+    contentType: request.contentType ?? null,
+  };
+  if (request.requiredJsonPaths.length > 0) {
+    identity.requiredJsonPaths = request.requiredJsonPaths;
+  }
   return sha256(
-    stableJson({
-      url: request.url.href,
-      method: request.method,
-      bodyHash: sha256(request.body ?? ""),
-      contentType: request.contentType ?? null,
-    }),
+    stableJson(identity),
   );
+}
+
+export function normalizeRequiredJsonPaths(input: string[] | undefined): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) {
+    throw new SpendTreeError("BAD_INPUT", "requiredJsonPaths must be an array");
+  }
+  if (input.length > MAX_REQUIRED_JSON_PATHS) {
+    throw new SpendTreeError(
+      "BAD_INPUT",
+      `requiredJsonPaths must contain at most ${MAX_REQUIRED_JSON_PATHS} paths`,
+    );
+  }
+  const normalized = new Set<string>();
+  for (const rawPath of input) {
+    if (typeof rawPath !== "string") {
+      throw new SpendTreeError("BAD_INPUT", "Every required JSON path must be a string");
+    }
+    const path = rawPath.trim();
+    const segments = path.split(".");
+    if (
+      path.length < 1 ||
+      path.length > 256 ||
+      segments.length > MAX_JSON_PATH_DEPTH ||
+      segments.some(
+        (segment) =>
+          !JSON_PATH_SEGMENT_PATTERN.test(segment) || FORBIDDEN_JSON_PATH_SEGMENTS.has(segment),
+      )
+    ) {
+      throw new SpendTreeError(
+        "BAD_INPUT",
+        `Required JSON paths must use 1-${MAX_JSON_PATH_DEPTH} safe dot-separated segments`,
+      );
+    }
+    normalized.add(path);
+  }
+  return [...normalized].sort();
 }
 
 function isForbiddenHostname(hostname: string): boolean {

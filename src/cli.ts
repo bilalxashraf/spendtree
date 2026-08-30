@@ -23,7 +23,7 @@ switch (command) {
         "  spendtree init <policy.json> [--ttl-minutes <minutes>]",
         "  spendtree daemon",
         "  spendtree address",
-        '  spendtree pay <https-url> <idempotency-key> "<purpose>" [--method GET|POST] [--json \'{...}\'|--text "..."]',
+        '  spendtree pay <https-url> <idempotency-key> "<purpose>" [--method GET|POST] [--json \'{...}\'|--text "..."] [--require-path <path>]...',
         "  spendtree summary",
         "",
       ].join("\n"),
@@ -95,7 +95,7 @@ switch (command) {
     const input = parsePayArgs(process.argv.slice(3));
     if (!input) {
       usage(
-        'SPENDTREE_CAPABILITY=... spendtree pay <https-url> <idempotency-key> "<purpose>" [--method GET|POST] [--json \'{...}\'|--text "..."]',
+        'SPENDTREE_CAPABILITY=... spendtree pay <https-url> <idempotency-key> "<purpose>" [--method GET|POST] [--json \'{...}\'|--text "..."] [--require-path <path>]...',
       );
     }
     const result = await callDaemon<PaidFetchResult>(socketPath, capability, "/v1/paid-fetch", input);
@@ -119,6 +119,7 @@ function parsePayArgs(args: string[]): PaidFetchInput | null {
   let method: HttpMethod | undefined;
   let body: string | undefined;
   let contentType: PaidFetchInput["contentType"];
+  const requiredJsonPaths: string[] = [];
   for (let index = 0; index < options.length; index += 2) {
     const flag = options[index];
     const value = options[index + 1];
@@ -142,6 +143,8 @@ function parsePayArgs(args: string[]): PaidFetchInput | null {
       body = value;
       contentType = "text/plain";
       method ??= "POST";
+    } else if (flag === "--require-path") {
+      requiredJsonPaths.push(value);
     } else {
       usage(`Unknown payment option: ${flag}`);
     }
@@ -154,6 +157,7 @@ function parsePayArgs(args: string[]): PaidFetchInput | null {
     ...(method ? { method } : {}),
     ...(body === undefined ? {} : { body }),
     ...(contentType === undefined ? {} : { contentType }),
+    ...(requiredJsonPaths.length === 0 ? {} : { requiredJsonPaths }),
   };
 }
 

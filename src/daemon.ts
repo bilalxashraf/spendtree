@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { MAX_REQUIRED_JSON_PATHS } from "./canonical.js";
 import { SpendTreeError, toSpendTreeError } from "./errors.js";
 import { PaymentEngine } from "./payment.js";
 import { parseDelegateMandate } from "./policy.js";
@@ -12,6 +13,7 @@ const paidFetchSchema = z.object({
   method: z.enum(["GET", "POST"]).optional(),
   body: z.string().optional(),
   contentType: z.enum(["application/json", "text/plain"]).optional(),
+  requiredJsonPaths: z.array(z.string()).max(MAX_REQUIRED_JSON_PATHS).optional(),
   idempotencyKey: z.string(),
   purpose: z.string(),
 });
@@ -81,6 +83,9 @@ async function handleRequest(
         ...(parsed.method === undefined ? {} : { method: parsed.method }),
         ...(parsed.body === undefined ? {} : { body: parsed.body }),
         ...(parsed.contentType === undefined ? {} : { contentType: parsed.contentType }),
+        ...(parsed.requiredJsonPaths === undefined
+          ? {}
+          : { requiredJsonPaths: parsed.requiredJsonPaths }),
       };
       sendJson(response, 200, { ok: true, result: await engine.paidFetch(capability, input) });
       return;
@@ -165,6 +170,8 @@ function statusFor(code: string): number {
     case "UPSTREAM_ERROR":
     case "PAYMENT_INDETERMINATE":
       return 502;
+    case "OUTPUT_INVALID":
+      return 422;
     case "NOT_FOUND":
       return 404;
     default:

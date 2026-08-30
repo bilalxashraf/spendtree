@@ -17,6 +17,7 @@ import {
 } from "./constants.js";
 import { normalizeAddress, requestHash, sha256, stableJson, validatePaidFetchInput } from "./canonical.js";
 import { SpendTreeError } from "./errors.js";
+import { validateOutputContract } from "./output-contract.js";
 import { assertQuoteAllowed, assertRequestAllowed } from "./policy.js";
 import { SpendStore } from "./store.js";
 import type {
@@ -93,7 +94,7 @@ export class PaymentEngine {
       request.idempotencyKey,
       frozenRequestHash,
     );
-    if (existingReplay) return replayResult(existingReplay.payment, existingReplay.response);
+    if (existingReplay) return replayResult(existingReplay.payment, existingReplay.response, request);
     const requestInit = this.buildRequestInit(request);
 
     const initial = await this.safeFetch(request.url, requestInit, false);
@@ -102,9 +103,14 @@ export class PaymentEngine {
     }
     if (initial.status !== 402) {
       const response = await readBoundedResponse(initial, this.maxResponseBytes);
+      const outputContract = validateOutputContract(response, request.requiredJsonPaths, {
+        paid: false,
+        settled: false,
+      });
       return {
         paid: false,
         replayed: false,
+        ...(outputContract ? { outputContract } : {}),
         response: publicResponse(response),
       };
     }
@@ -119,7 +125,7 @@ export class PaymentEngine {
     });
 
     if (reservation.kind === "replay") {
-      return replayResult(reservation.payment, reservation.response);
+      return replayResult(reservation.payment, reservation.response, request);
     }
 
     const restrictedRequired: PaymentRequired = {
@@ -194,13 +200,21 @@ export class PaymentEngine {
       onchainVerified = false;
       verificationError = `Onchain verification pending or failed: ${errorMessage(error)}`;
     }
-    this.store.recordSettlement(
+    const settledPayment = this.store.recordSettlement(
       reservation.payment.id,
       { transaction: settlement.transaction, payer: settlement.payer ?? null },
       response,
       onchainVerified,
       verificationError,
     );
+    const outputContract = validateOutputContract(response, request.requiredJsonPaths, {
+      paymentId: reservation.payment.id,
+      paid: true,
+      settled: true,
+      paymentStatus: settledPayment.status,
+      onchainVerified: settledPayment.onchainVerified,
+      replayed: false,
+    });
 
     return {
       paid: true,
@@ -210,6 +224,7 @@ export class PaymentEngine {
       transaction: settlement.transaction,
       settlement,
       onchainVerified,
+      ...(outputContract ? { outputContract } : {}),
       response: publicResponse(response),
     };
   }
@@ -523,7 +538,16 @@ function publicResponse(response: StoredResponse): PaidFetchResult["response"] {
 function replayResult(
   payment: ReturnType<SpendStore["requirePayment"]>,
   response: StoredResponse,
+  request: ValidatedRequest,
 ): PaidFetchResult {
+  const outputContract = validateOutputContract(response, request.requiredJsonPaths, {
+    paymentId: payment.id,
+    paid: true,
+    settled: true,
+    paymentStatus: payment.status,
+    onchainVerified: payment.onchainVerified,
+    replayed: true,
+  });
   return {
     paid: true,
     replayed: true,
@@ -531,6 +555,7 @@ function replayResult(
     amountAtomic: payment.amountAtomic,
     ...(payment.transaction ? { transaction: payment.transaction } : {}),
     onchainVerified: payment.onchainVerified,
+    ...(outputContract ? { outputContract } : {}),
     response: publicResponse(response),
   };
 }

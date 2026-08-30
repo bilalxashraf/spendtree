@@ -59,6 +59,7 @@ export interface PaidFetchInput {
   method?: HttpMethod;
   body?: string;
   contentType?: "application/json" | "text/plain";
+  requiredJsonPaths?: string[];
   idempotencyKey: string;
   purpose: string;
 }
@@ -68,8 +69,16 @@ export interface ValidatedRequest {
   method: HttpMethod;
   body?: string;
   contentType?: "application/json" | "text/plain";
+  requiredJsonPaths: string[];
   idempotencyKey: string;
   purpose: string;
+}
+
+export interface OutputContractEvidence {
+  schema: "spendtree.required-json-paths.v1";
+  digest: string;
+  requiredJsonPaths: string[];
+  valid: true;
 }
 
 export interface ValidatedQuote {
@@ -135,6 +144,7 @@ export interface PaidFetchResult {
   transaction?: string;
   settlement?: SettleResponse;
   onchainVerified?: boolean;
+  outputContract?: OutputContractEvidence;
   response: {
     status: number;
     contentType: string | null;
