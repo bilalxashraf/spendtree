@@ -36,7 +36,7 @@
     "dev": "tsx src/cli.ts",
     "mcp": "tsx src/mcp.ts",
     "prepare": "npm run build",
-    "test": "tsx --test test/**/*.test.ts",
+    "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run typecheck && npm test"
   },
