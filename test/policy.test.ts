@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validatePaidFetchInput } from "../src/canonical.js";
+import { requestHash, sha256, stableJson, validatePaidFetchInput } from "../src/canonical.js";
 import { assertRequestAllowed } from "../src/policy.js";
 import { SpendStore } from "../src/store.js";
 import { OTHER_PAY_TO, PAY_TO, future, rootPolicy } from "./helpers.js";
@@ -52,6 +52,45 @@ test("delegation can narrow but cannot broaden parent authority", () => {
   } finally {
     store.close();
   }
+});
+
+test("required JSON paths are canonical, bounded, safe, and request-bound", () => {
+  const base = {
+    url: "https://api.example.com/paid/search?q=x",
+    method: "GET" as const,
+    idempotencyKey: "contract-request-1",
+    purpose: "Test output contract",
+  };
+  const withoutContract = validatePaidFetchInput(base);
+  const legacyHash = sha256(
+    stableJson({
+      url: withoutContract.url.href,
+      method: withoutContract.method,
+      bodyHash: sha256(""),
+      contentType: null,
+    }),
+  );
+  assert.equal(requestHash(withoutContract), legacyHash, "empty contracts preserve the v0 request identity");
+
+  const withContract = validatePaidFetchInput({
+    ...base,
+    requiredJsonPaths: [" provenance.source ", "data.items", "data.items"],
+  });
+  assert.deepEqual(withContract.requiredJsonPaths, ["data.items", "provenance.source"]);
+  assert.notEqual(requestHash(withContract), legacyHash);
+  assert.equal(
+    requestHash(withContract),
+    requestHash(validatePaidFetchInput({ ...base, requiredJsonPaths: ["data.items", "provenance.source"] })),
+    "path order and duplicates do not change the request identity",
+  );
+
+  for (const path of ["data..items", "data.__proto__.value", "a.b.c.d.e.f.g.h.i", "data.items[*]"]) {
+    assert.throws(() => validatePaidFetchInput({ ...base, requiredJsonPaths: [path] }), /safe dot-separated/);
+  }
+  assert.throws(
+    () => validatePaidFetchInput({ ...base, requiredJsonPaths: Array.from({ length: 17 }, (_, i) => `p${i}`) }),
+    /at most 16/,
+  );
 });
 test("request policy is exact-origin, method, and path scoped", () => {
   const store = new SpendStore(":memory:");

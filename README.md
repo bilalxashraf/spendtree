@@ -30,7 +30,8 @@ SpendTree never holds either party's money.
 
 Not in v0: arbitrary token transfers, swaps, `upto`, batch settlement,
 subscriptions, fiat/card payments, onramping, refunds, custody, or merchant
-delivery guarantees.
+attestations. v0 can enforce buyer-required JSON path presence, but it does not
+turn that buyer check into a seller guarantee.
 
 ## Architecture
 
@@ -162,7 +163,24 @@ SPENDTREE_CAPABILITY=st_cap_... \
 ```
 
 For POST resources, append `--json '{"key":"value"}'`. `--text` and an
-explicit `--method GET|POST` are also supported.
+explicit `--method GET|POST` are also supported. To reject a paid response that
+does not contain the fields your agent needs, repeat `--require-path`:
+
+```sh
+SPENDTREE_CAPABILITY=st_cap_... \
+  spendtree pay \
+  'https://merchant.example/paid/resource' \
+  'smoke-with-contract-001' \
+  'Buy a result that includes the decision fields' \
+  --require-path data.items \
+  --require-path provenance.source
+```
+
+The canonical path list binds into the request identity before authorization.
+SpendTree records settlement and the bounded response before checking it. If a
+required path is missing, it returns `OUTPUT_INVALID` with the payment ID,
+response hash, contract digest, and missing paths. Repeating the identical call
+revalidates the stored response without another request, signature, or payment.
 
 This is a mainnet operation. If the quote satisfies the mandate, real USDC can
 move from the configured wallet.

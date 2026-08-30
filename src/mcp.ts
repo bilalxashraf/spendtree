@@ -2,6 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { MAX_REQUIRED_JSON_PATHS } from "./canonical.js";
 import { callDaemon } from "./ipc.js";
 import { spendTreePaths } from "./paths.js";
 import type { CreatedMandate, PaidFetchResult, SpendSummary } from "./types.js";
@@ -26,6 +27,10 @@ server.registerTool(
       method: z.enum(["GET", "POST"]).default("GET"),
       body: z.string().optional(),
       contentType: z.enum(["application/json", "text/plain"]).optional(),
+      requiredJsonPaths: z
+        .array(z.string().describe("Required own-property JSON path, such as data.items"))
+        .max(MAX_REQUIRED_JSON_PATHS)
+        .optional(),
       idempotencyKey: z.string().min(1).max(128),
       purpose: z.string().min(1).max(500),
     },

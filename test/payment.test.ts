@@ -8,6 +8,7 @@ import {
 import { keccak256, toBytes, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { BASE_MAINNET, BASE_USDC } from "../src/constants.js";
+import { SpendTreeError } from "../src/errors.js";
 import {
   assertBaseUsdcPaymentReceipt,
   createConstrainedSigner,
@@ -70,6 +71,7 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
       url,
       idempotencyKey: "real-signature-once",
       purpose: "Acquire premium test data",
+      requiredJsonPaths: ["premium"],
     };
     const result = await engine.paidFetch(root.capability, input);
     assert.equal(result.paid, true);
@@ -80,12 +82,98 @@ test("real EIP-3009 signing path settles once and replays the stored response", 
     assert.deepEqual(JSON.parse(Buffer.from(result.response.bodyBase64, "base64").toString()), {
       premium: true,
     });
+    assert.deepEqual(result.outputContract, {
+      schema: "spendtree.required-json-paths.v1",
+      digest: result.outputContract?.digest,
+      requiredJsonPaths: ["premium"],
+      valid: true,
+    });
+    assert.match(result.outputContract?.digest ?? "", /^[0-9a-f]{64}$/);
     assert.equal(store.summary(root.capability).mandate.spentAtomic, "40");
 
     const replay = await engine.paidFetch(root.capability, input);
     assert.equal(replay.replayed, true);
     assert.equal(paidCalls, 1, "replay must not submit another payment signature");
     assert.equal(calls, 2, "replay is served without contacting the merchant again");
+  } finally {
+    store.close();
+  }
+});
+
+test("invalid settled output is preserved and replayed without another payment", async () => {
+  const store = new SpendStore(":memory:");
+  try {
+    const root = store.createRoot(rootPolicy());
+    const url = "https://api.example.com/paid/data";
+    const account = privateKeyToAccount(TEST_PRIVATE_KEY as `0x${string}`);
+    let calls = 0;
+    let paidCalls = 0;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      calls += 1;
+      if (!new Headers(init?.headers).has("PAYMENT-SIGNATURE")) {
+        return new Response("", {
+          status: 402,
+          headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(paymentRequired(url)) },
+        });
+      }
+      paidCalls += 1;
+      return new Response('{"data":{"items":[]}}', {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "PAYMENT-RESPONSE": encodePaymentResponseHeader({
+            success: true,
+            payer: account.address,
+            transaction: `0x${"56".repeat(32)}`,
+            network: BASE_MAINNET,
+            amount: "40",
+          }),
+        },
+      });
+    };
+    const engine = new PaymentEngine({
+      store,
+      privateKey: TEST_PRIVATE_KEY,
+      fetchImpl,
+      receiptVerifier: async () => {},
+    });
+    const input = {
+      url,
+      idempotencyKey: "invalid-delivery-once",
+      purpose: "Acquire a result with provenance",
+      requiredJsonPaths: ["data.items", "provenance.source"],
+    };
+
+    await assert.rejects(
+      engine.paidFetch(root.capability, input),
+      (error: unknown) => {
+        assert.ok(error instanceof SpendTreeError);
+        assert.equal(error.code, "OUTPUT_INVALID");
+        assert.equal(error.details?.paid, true);
+        assert.equal(error.details?.settled, true);
+        assert.equal(error.details?.paymentStatus, "settled");
+        assert.deepEqual(error.details?.missingPaths, ["provenance.source"]);
+        assert.match(String(error.details?.responseHash), /^[0-9a-f]{64}$/);
+        return true;
+      },
+    );
+    const payment = store.summary(root.capability).recentPayments[0];
+    assert.equal(payment?.status, "settled");
+    assert.equal(payment?.responseBodyBase64, Buffer.from('{"data":{"items":[]}}').toString("base64"));
+    assert.equal(store.summary(root.capability).mandate.spentAtomic, "40");
+
+    await assert.rejects(
+      engine.paidFetch(root.capability, input),
+      (error: unknown) => {
+        assert.ok(error instanceof SpendTreeError);
+        assert.equal(error.code, "OUTPUT_INVALID");
+        assert.equal(error.details?.replayed, true);
+        assert.deepEqual(error.details?.missingPaths, ["provenance.source"]);
+        return true;
+      },
+    );
+    assert.equal(calls, 2, "replay must not contact the merchant again");
+    assert.equal(paidCalls, 1, "replay must not submit another payment signature");
   } finally {
     store.close();
   }
